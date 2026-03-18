@@ -58,6 +58,30 @@ async def handler(websocket):
                     except Exception:
                         pass
 
+            # ── group left notification ──────────────────────────────
+            elif t == "group_left":
+                info       = connected_users.get(websocket, {})
+                sender_id  = info.get("id", uid)
+                sender_nm  = info.get("name", "?")
+                recipients = data.get("remaining", [])   # members still in group
+                group_name = data.get("group_name", "Group")
+
+                payload = json.dumps({
+                    "type":       "group_left",
+                    "from_id":    sender_id,
+                    "from":       sender_nm,
+                    "remaining":  recipients,
+                    "group_name": group_name,
+                    "time":       ts,
+                })
+                targets = [ws for ws, v in connected_users.items()
+                           if v["id"] in recipients]
+                for ws in targets:
+                    try:
+                        await ws.send(payload)
+                    except Exception:
+                        pass
+
             # ── private / group (text or file) ────────────────────────
             elif t == "private":
                 info       = connected_users.get(websocket, {})

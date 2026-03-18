@@ -2,34 +2,82 @@ import tkinter as tk
 from tkinter import messagebox, filedialog
 import asyncio, threading, json, websockets
 import base64, os, mimetypes, tempfile, subprocess, sys
-from PIL import Image, ImageTk          # pip install Pillow
+from PIL import Image, ImageTk, ImageDraw, ImageFilter
 
-# ── Palette ────────────────────────────────────────────────────────────────────
-BG      = "#f9f9f9"
-WHITE   = "#ffffff"
-SIDEBAR = "#1a1a1a"
-SIDEHOV = "#2a2a2a"
-SIDESEL = "#2d2d2d"
-LINE    = "#ececec"
-FG      = "#1a1a1a"
-DIM     = "#aaaaaa"
-GREEN   = "#22c55e"
-SENDBG  = "#1a1a1a"
-SENDFG  = "#ffffff"
-RECVBG  = "#efefef"
-RECVFG  = "#1a1a1a"
-ACCENT  = "#6366f1"
-FONT    = ("Segoe UI", 10)
-FONTS   = ("Segoe UI", 9)
-FONTXS  = ("Segoe UI", 8)
-FONTB   = ("Segoe UI", 12, "bold")
-FONTSB  = ("Segoe UI", 9, "bold")
-WS_URL  = "ws://localhost:8765"
+SB_TOP    = "#2d1b69"   
+SB_BOT    = "#11998e"   
+SB_MID    = "#1e2d6e"   
+SB_SEL    = "#3d2a8a"   
+SB_HOV    = "#382070"
+CORAL     = "#ff6b6b"
+CORAL_DK  = "#e8435a"
+AMBER     = "#ffd93d"
+TEAL      = "#11998e"
+TEAL_LT   = "#6ee7df"
+PURPLE    = "#7c3aed"
+PURPLE_LT = "#a78bfa"
 
-MAX_IMG_W = 220   # thumbnail max width
+BG_MAIN   = "#f0ebff"   
+CHAT_BG   = "#f7f5ff"
+WHITE     = "#ffffff"
+LINE      = "#e0d8ff"
+
+FG_DARK   = "#1a1040"
+FG_MID    = "#6b5b95"
+FG_LIGHT  = "#ffffff"
+FG_DIM    = "#a89bc2"
+
+SEND_BG   = "#e8435a"   
+SEND_FG   = "#ffffff"
+RECV_BG   = "#ffffff"
+RECV_FG   = "#1a1040"
+RECV_BD   = "#d8cfff"
+
+GREEN     = "#06d6a0"   
+
+FONT      = ("Trebuchet MS", 10)
+FONTS     = ("Trebuchet MS", 9)
+FONTXS    = ("Trebuchet MS", 8)
+FONTB     = ("Trebuchet MS", 13, "bold")
+FONTSB    = ("Trebuchet MS", 9, "bold")
+FONTLG    = ("Trebuchet MS", 18, "bold")
+
+WS_URL    = "ws://localhost:8765"
+MAX_IMG_W = 200
 
 
-# ── WebSocket worker ───────────────────────────────────────────────────────────
+def open_extern(path):
+    try:
+        if sys.platform == "win32":   os.startfile(path)
+        elif sys.platform == "darwin": subprocess.Popen(["open", path])
+        else:                          subprocess.Popen(["xdg-open", path])
+    except Exception as e:
+        messagebox.showerror("Open", str(e))
+
+def save_tmp(b64, fname):
+    raw = base64.b64decode(b64)
+    ext = os.path.splitext(fname)[1] or ".bin"
+    fd, p = tempfile.mkstemp(suffix=ext)
+    with os.fdopen(fd, "wb") as f: f.write(raw)
+    return p
+
+def make_gradient_img(w, h, c1, c2, vertical=True):
+    """Return a PIL Image with a linear gradient."""
+    img = Image.new("RGB", (w, h))
+    r1,g1,b1 = int(c1[1:3],16), int(c1[3:5],16), int(c1[5:7],16)
+    r2,g2,b2 = int(c2[1:3],16), int(c2[3:5],16), int(c2[5:7],16)
+    steps = h if vertical else w
+    for i in range(steps):
+        t = i / max(steps-1, 1)
+        r = int(r1 + (r2-r1)*t)
+        g = int(g1 + (g2-g1)*t)
+        b = int(b1 + (b2-b1)*t)
+        if vertical:
+            img.paste((r,g,b), (0,i,w,i+1))
+        else:
+            img.paste((r,g,b), (i,0,i+1,h))
+    return img
+
 class WS:
     def __init__(self, cb):
         self.cb   = cb
@@ -42,13 +90,12 @@ class WS:
 
     async def _run(self, name):
         try:
-            self.ws = await websockets.connect(
-                WS_URL, max_size=50 * 1024 * 1024)
-            await self.ws.send(json.dumps({"type": "register", "name": name}))
+            self.ws = await websockets.connect(WS_URL, max_size=50*1024*1024)
+            await self.ws.send(json.dumps({"type":"register","name":name}))
             async for raw in self.ws:
                 self.cb(json.loads(raw))
         except Exception as e:
-            self.cb({"type": "_error", "msg": str(e)})
+            self.cb({"type":"_error","msg":str(e)})
 
     def send(self, d):
         if self.ws:
@@ -56,340 +103,384 @@ class WS:
                 self.ws.send(json.dumps(d)), self.loop)
 
 
-# ── helpers ───────────────────────────────────────────────────────────────────
-def open_file_extern(path):
-    """Open a file with the OS default application."""
-    try:
-        if sys.platform == "win32":
-            os.startfile(path)
-        elif sys.platform == "darwin":
-            subprocess.Popen(["open", path])
-        else:
-            subprocess.Popen(["xdg-open", path])
-    except Exception as e:
-        messagebox.showerror("Open file", str(e))
+class GradientFrame(tk.Canvas):
+    """A canvas that paints a vertical gradient and acts like a Frame."""
+    def __init__(self, master, c1, c2, **kw):
+        super().__init__(master, bd=0, highlightthickness=0, **kw)
+        self.c1, self.c2 = c1, c2
+        self.bind("<Configure>", self._draw)
+
+    def _draw(self, e=None):
+        self.delete("gradient")
+        w, h = self.winfo_width(), self.winfo_height()
+        r1,g1,b1 = int(self.c1[1:3],16),int(self.c1[3:5],16),int(self.c1[5:7],16)
+        r2,g2,b2 = int(self.c2[1:3],16),int(self.c2[3:5],16),int(self.c2[5:7],16)
+        steps = max(h, 1)
+        for i in range(steps):
+            t = i / steps
+            r = int(r1+(r2-r1)*t)
+            g = int(g1+(g2-g1)*t)
+            b = int(b1+(b2-b1)*t)
+            color = f"#{r:02x}{g:02x}{b:02x}"
+            self.create_line(0,i,w,i, fill=color, tags="gradient")
+        self.lower("gradient")
 
 
-def save_b64_to_tmp(b64_data, filename):
-    """Decode base64 and save to a temp file, return path."""
-    raw   = base64.b64decode(b64_data)
-    ext   = os.path.splitext(filename)[1] or ".bin"
-    fd, path = tempfile.mkstemp(suffix=ext)
-    with os.fdopen(fd, "wb") as f:
-        f.write(raw)
-    return path
-
-
-# ── Chat pane ──────────────────────────────────────────────────────────────────
 class Pane(tk.Frame):
-    def __init__(self, master, title, send_text_cb, send_file_cb):
-        super().__init__(master, bg=WHITE)
+    def __init__(self, master, title, send_text_cb, send_file_cb,
+                 leave_cb=None, is_group=False):
+        super().__init__(master, bg=CHAT_BG)
         self.send_text_cb = send_text_cb
         self.send_file_cb = send_file_cb
-        self._photo_refs  = []   # keep refs to avoid GC
+        self.leave_cb     = leave_cb
+        self.is_group     = is_group
+        self._photos      = []
+        self._group_name  = ""
+        self._left        = False
 
-        # header
-        hdr   = tk.Frame(self, bg=WHITE)
+        
+        hdr = tk.Frame(self, bg=PURPLE, pady=0)
         hdr.pack(fill="x")
-        inner = tk.Frame(hdr, bg=WHITE)
-        inner.pack(fill="x", padx=20, pady=14)
 
-        av = tk.Canvas(inner, width=34, height=34, bg=WHITE,
-                       bd=0, highlightthickness=0)
-        av.pack(side="left", padx=(0, 10))
-        av.create_oval(2, 2, 32, 32, fill=ACCENT, outline="")
-        av.create_text(17, 17, text=title[0].upper(),
-                       fill="white", font=("Segoe UI", 12, "bold"))
+        hdr_cv = tk.Canvas(hdr, height=62, bd=0, highlightthickness=0,
+                           bg=PURPLE)
+        hdr_cv.pack(fill="x")
+        hdr_cv.bind("<Configure>", lambda e: self._draw_header(hdr_cv, title))
+        self._hdr_cv    = hdr_cv
+        self._hdr_title = title
 
-        info = tk.Frame(inner, bg=WHITE)
-        info.pack(side="left", fill="x", expand=True)
-        tk.Label(info, text=title, font=FONTB, bg=WHITE, fg=FG,
-                 anchor="w").pack(fill="x")
-        tk.Label(info, text="active now", font=FONTXS, bg=WHITE,
-                 fg=GREEN, anchor="w").pack(fill="x")
+        if is_group and leave_cb:
+            leave_btn = tk.Button(hdr, text="Leave  🚪", font=FONTXS,
+                                  bg="#c0392b", fg=WHITE, relief="flat",
+                                  activebackground="#922b21",
+                                  activeforeground=WHITE,
+                                  cursor="hand2", command=self._confirm_leave,
+                                  padx=10, pady=6, bd=0)
+            leave_btn.place(relx=1.0, rely=0.5, anchor="e", x=-10)
 
-        tk.Frame(self, bg=LINE, height=1).pack(fill="x")
-
-        # messages
-        wrap     = tk.Frame(self, bg=WHITE)
+        wrap = tk.Frame(self, bg=CHAT_BG)
         wrap.pack(fill="both", expand=True)
-        self.cv  = tk.Canvas(wrap, bg=WHITE, bd=0, highlightthickness=0)
+
+        self.cv  = tk.Canvas(wrap, bg=CHAT_BG, bd=0, highlightthickness=0)
         self.sb  = tk.Scrollbar(wrap, orient="vertical",
                                 command=self.cv.yview,
-                                bg=WHITE, troughcolor=LINE,
+                                bg=BG_MAIN, troughcolor=BG_MAIN,
                                 highlightthickness=0, bd=0, width=6)
-        self.inn = tk.Frame(self.cv, bg=WHITE)
+        self.inn = tk.Frame(self.cv, bg=CHAT_BG)
         self.inn.bind("<Configure>",
                       lambda e: self.cv.configure(
                           scrollregion=self.cv.bbox("all")))
-        self.cv.create_window((0, 0), window=self.inn, anchor="nw")
+        self.cv.create_window((0,0), window=self.inn, anchor="nw")
         self.cv.configure(yscrollcommand=self.sb.set)
         self.cv.pack(side="left", fill="both", expand=True)
         self.sb.pack(side="right", fill="y")
         self.cv.bind_all("<MouseWheel>",
                          lambda e: self.cv.yview_scroll(
-                             -1 * (e.delta // 120), "units"))
+                             -1*(e.delta//120), "units"))
 
-        # input bar
-        tk.Frame(self, bg=LINE, height=1).pack(fill="x")
-        bar = tk.Frame(self, bg=WHITE, pady=10)
-        bar.pack(fill="x", padx=16)
+        bar_bg = tk.Frame(self, bg=BG_MAIN, pady=10)
+        bar_bg.pack(fill="x", padx=0)
 
-        # attach button
-        tk.Button(bar, text="📎", font=("Segoe UI", 12),
-                  bg=WHITE, fg=FG, relief="flat",
-                  activebackground=BG, cursor="hand2",
-                  command=self._pick_file,
-                  padx=6, pady=4, bd=0).pack(side="left", padx=(0, 6))
+        bar = tk.Frame(bar_bg, bg=BG_MAIN)
+        bar.pack(fill="x", padx=14)
 
-        ef = tk.Frame(bar, bg=RECVBG, highlightthickness=1,
-                      highlightbackground=LINE, highlightcolor=ACCENT)
-        ef.pack(side="left", fill="x", expand=True, padx=(0, 8))
-        self.ent = tk.Entry(ef, font=FONT, bg=RECVBG, fg=FG,
-                            insertbackground=FG, relief="flat",
+        att = tk.Button(bar, text="📎", font=("Trebuchet MS", 13),
+                        bg=CORAL, fg=WHITE, relief="flat",
+                        activebackground=CORAL_DK, activeforeground=WHITE,
+                        cursor="hand2", command=self._pick,
+                        padx=6, pady=4, bd=0)
+        att.pack(side="left", padx=(0,8))
+
+        ef = tk.Frame(bar, bg=WHITE,
+                      highlightthickness=2,
+                      highlightbackground=PURPLE_LT,
+                      highlightcolor=PURPLE)
+        ef.pack(side="left", fill="x", expand=True, padx=(0,8))
+
+        self.ent = tk.Entry(ef, font=FONT, bg=WHITE, fg=FG_DARK,
+                            insertbackground=PURPLE, relief="flat",
                             bd=0, highlightthickness=0)
-        self.ent.pack(fill="x", ipady=8, padx=10)
+        self.ent.pack(fill="x", ipady=9, padx=12)
         self.ent.bind("<Return>", self._send_text)
         self.ent.bind("<FocusIn>",
-                      lambda e: ef.configure(highlightbackground=ACCENT))
+                      lambda e: ef.configure(highlightbackground=PURPLE))
         self.ent.bind("<FocusOut>",
-                      lambda e: ef.configure(highlightbackground=LINE))
+                      lambda e: ef.configure(highlightbackground=PURPLE_LT))
 
-        tk.Button(bar, text="↑", font=("Segoe UI", 13),
-                  bg=SENDBG, fg=SENDFG, relief="flat",
-                  activebackground="#333", activeforeground=SENDFG,
-                  cursor="hand2", command=self._send_text,
-                  width=3, pady=5, bd=0).pack(side="right")
+        send_btn = tk.Button(bar, text="  Send ➤  ", font=FONTSB,
+                             bg=CORAL, fg=WHITE, relief="flat",
+                             activebackground=CORAL_DK, activeforeground=WHITE,
+                             cursor="hand2", command=self._send_text,
+                             pady=9, padx=4, bd=0)
+        send_btn.pack(side="right")
 
-    # ── send ──────────────────────────────────────────────────────────
+    def _draw_header(self, cv, title):
+        cv.delete("all")
+        w = cv.winfo_width()
+        if w < 2: return
+        # gradient purple → teal
+        r1,g1,b1 = 0x7c,0x3a,0xed
+        r2,g2,b2 = 0x11,0x99,0x8e
+        for i in range(w):
+            t = i/w
+            r = int(r1+(r2-r1)*t)
+            g = int(g1+(g2-g1)*t)
+            b = int(b1+(b2-b1)*t)
+            cv.create_line(i,0,i,62, fill=f"#{r:02x}{g:02x}{b:02x}")
+        cv.create_oval(12,12,48,48, fill=AMBER, outline="")
+        cv.create_text(30, 30, text=title[0].upper(),
+                       fill=FG_DARK, font=("Trebuchet MS",14,"bold"))
+        cv.create_text(58, 22, text=title,
+                       fill=WHITE, font=("Trebuchet MS",12,"bold"),
+                       anchor="w")
+        cv.create_text(58, 40, text="● active now",
+                       fill=TEAL_LT, font=("Trebuchet MS",8),
+                       anchor="w")
+
+    def _confirm_leave(self):
+        if messagebox.askyesno("Leave Group",
+                               "Leave "" + self._group_name + ""?\nYou will stop receiving messages."):
+            if self.leave_cb:
+                self.leave_cb()
+
+    def lock_input(self):
+        """Disable input after leaving group."""
+        self._left = True
+        self.ent.config(state="disabled", bg="#e8e0ff",
+                        disabledbackground="#e8e0ff")
+        self.push_system("You left this group", "")
+
     def _send_text(self, _=None):
+        if self._left:
+            return
         t = self.ent.get().strip()
         if t:
             self.send_text_cb(t)
-            self.ent.delete(0, "end")
+            self.ent.delete(0,"end")
 
-    def _pick_file(self):
+    def _pick(self):
+        if self._left: return
         path = filedialog.askopenfilename(
             title="Choose a file",
-            filetypes=[
-                ("All files",        "*.*"),
-                ("Images",           "*.png *.jpg *.jpeg *.gif *.bmp *.webp"),
-                ("Documents",        "*.pdf *.docx *.xlsx *.pptx *.txt"),
-                ("Videos",           "*.mp4 *.mov *.avi *.mkv"),
-                ("Audio",            "*.mp3 *.wav *.ogg *.flac"),
-            ])
-        if path:
-            self.send_file_cb(path)
+            filetypes=[("All files","*.*"),
+                       ("Images","*.png *.jpg *.jpeg *.gif *.bmp *.webp"),
+                       ("Documents","*.pdf *.docx *.xlsx *.txt"),
+                       ("Video","*.mp4 *.mov *.avi"),
+                       ("Audio","*.mp3 *.wav *.ogg")])
+        if path: self.send_file_cb(path)
 
-    # ── render incoming ───────────────────────────────────────────────
     def push_text(self, sender, text, ts, mine=False):
-        row = tk.Frame(self.inn, bg=WHITE, pady=4)
-        row.pack(fill="x", padx=16)
-        self._meta(row, sender, ts, mine)
-        bubble = tk.Frame(row, bg=SENDBG if mine else RECVBG)
-        bubble.pack(anchor="e" if mine else "w")
-        tk.Label(bubble, text=text, font=FONT,
-                 bg=SENDBG if mine else RECVBG,
-                 fg=SENDFG if mine else RECVFG,
-                 wraplength=360, justify="left",
-                 padx=12, pady=7).pack()
-        self._scroll_bottom()
-
-    def push_file(self, sender, fname, fmime, b64data, ts, mine=False):
-        row = tk.Frame(self.inn, bg=WHITE, pady=4)
-        row.pack(fill="x", padx=16)
+        row = tk.Frame(self.inn, bg=CHAT_BG, pady=5)
+        row.pack(fill="x", padx=14)
         self._meta(row, sender, ts, mine)
 
-        is_image = fmime.startswith("image/")
+        outer = tk.Frame(row,
+                         bg=SEND_BG if mine else RECV_BG,
+                         highlightthickness=1 if not mine else 0,
+                         highlightbackground=RECV_BD)
+        outer.pack(anchor="e" if mine else "w")
 
-        if is_image:
-            self._render_image(row, b64data, fname, mine)
+        tk.Label(outer, text=text, font=FONT,
+                 bg=SEND_BG if mine else RECV_BG,
+                 fg=SEND_FG if mine else RECV_FG,
+                 wraplength=380, justify="left",
+                 padx=13, pady=8).pack()
+        self._scroll()
+
+    def push_file(self, sender, fname, fmime, b64, ts, mine=False):
+        row = tk.Frame(self.inn, bg=CHAT_BG, pady=5)
+        row.pack(fill="x", padx=14)
+        self._meta(row, sender, ts, mine)
+        if fmime.startswith("image/"):
+            self._show_image(row, b64, fname, mine)
         else:
-            self._render_file_bubble(row, fname, b64data, mine)
+            self._show_file(row, fname, b64, mine)
+        self._scroll()
 
-        self._scroll_bottom()
+    def push_system(self, text, ts):
+        row = tk.Frame(self.inn, bg=CHAT_BG, pady=4)
+        row.pack(fill="x")
+        lbl = tk.Label(row, text=f"  🔔  {text}  ",
+                       font=FONTXS, bg=AMBER, fg=FG_DARK,
+                       padx=8, pady=3)
+        lbl.pack(anchor="center")
+        self._scroll()
 
     def _meta(self, row, sender, ts, mine):
-        text = ts if mine else f"{sender}  ·  {ts}"
-        tk.Label(row, text=text, font=FONTXS, bg=WHITE,
-                 fg=DIM).pack(anchor="e" if mine else "w")
+        t = ts if mine else f"{sender}  ·  {ts}"
+        tk.Label(row, text=t, font=FONTXS, bg=CHAT_BG,
+                 fg=FG_DIM).pack(anchor="e" if mine else "w")
 
-    def _render_image(self, row, b64data, fname, mine):
+    def _show_image(self, row, b64, fname, mine):
         try:
-            raw   = base64.b64decode(b64data)
             import io
-            img   = Image.open(io.BytesIO(raw))
+            img   = Image.open(io.BytesIO(base64.b64decode(b64)))
             ratio = MAX_IMG_W / img.width if img.width > MAX_IMG_W else 1
-            nw, nh = int(img.width * ratio), int(img.height * ratio)
-            img   = img.resize((nw, nh), Image.LANCZOS)
+            img   = img.resize((int(img.width*ratio), int(img.height*ratio)),
+                               Image.LANCZOS)
             photo = ImageTk.PhotoImage(img)
-            self._photo_refs.append(photo)
-
-            frame = tk.Frame(row,
-                             bg=SENDBG if mine else RECVBG,
-                             padx=4, pady=4)
-            frame.pack(anchor="e" if mine else "w")
-
-            lbl = tk.Label(frame, image=photo,
-                           bg=SENDBG if mine else RECVBG,
+            self._photos.append(photo)
+            fr = tk.Frame(row,
+                          bg=SEND_BG if mine else RECV_BG,
+                          padx=4, pady=4,
+                          highlightthickness=1 if not mine else 0,
+                          highlightbackground=RECV_BD)
+            fr.pack(anchor="e" if mine else "w")
+            lbl = tk.Label(fr, image=photo,
+                           bg=SEND_BG if mine else RECV_BG,
                            cursor="hand2")
             lbl.pack()
-
-            # click → open full image externally
             lbl.bind("<Button-1>",
-                     lambda e, d=b64data, n=fname:
-                     open_file_extern(save_b64_to_tmp(d, n)))
-
-            tk.Label(frame, text=fname, font=FONTXS,
-                     bg=SENDBG if mine else RECVBG,
-                     fg=SENDFG if mine else DIM).pack()
+                     lambda e, d=b64, n=fname: open_extern(save_tmp(d,n)))
+            tk.Label(fr, text=fname, font=FONTXS,
+                     bg=SEND_BG if mine else RECV_BG,
+                     fg=SEND_FG if mine else FG_DIM).pack()
         except Exception:
-            self._render_file_bubble(row, fname, b64data, mine)
+            self._show_file(row, fname, b64, mine)
 
-    def _render_file_bubble(self, row, fname, b64data, mine):
-        frame = tk.Frame(row, bg=SENDBG if mine else RECVBG,
-                         padx=12, pady=8)
-        frame.pack(anchor="e" if mine else "w")
+    def _show_file(self, row, fname, b64, mine):
+        fr = tk.Frame(row,
+                      bg=SEND_BG if mine else RECV_BG,
+                      padx=12, pady=8,
+                      highlightthickness=1 if not mine else 0,
+                      highlightbackground=RECV_BD)
+        fr.pack(anchor="e" if mine else "w")
+        tk.Label(fr, text=f"📄  {fname}", font=FONT,
+                 bg=SEND_BG if mine else RECV_BG,
+                 fg=SEND_FG if mine else RECV_FG).pack(anchor="w")
+        tk.Button(fr, text="Open / Save", font=FONTXS,
+                  bg=AMBER, fg=FG_DARK, relief="flat",
+                  cursor="hand2",
+                  activebackground="#ffc300",
+                  command=lambda d=b64, n=fname: open_extern(save_tmp(d,n)),
+                  padx=8, pady=3, bd=0).pack(anchor="w", pady=(5,0))
 
-        ext = os.path.splitext(fname)[1].upper().lstrip(".") or "FILE"
-        tk.Label(frame, text=f"📄  {fname}",
-                 font=FONT,
-                 bg=SENDBG if mine else RECVBG,
-                 fg=SENDFG if mine else RECVFG).pack(anchor="w")
-
-        tk.Button(frame, text="Open / Save",
-                  font=FONTXS,
-                  bg="#333" if mine else LINE,
-                  fg=SENDFG if mine else FG,
-                  relief="flat", cursor="hand2",
-                  activebackground="#444",
-                  command=lambda d=b64data, n=fname:
-                  open_file_extern(save_b64_to_tmp(d, n)),
-                  padx=8, pady=3, bd=0).pack(anchor="w", pady=(4, 0))
-
-    def _scroll_bottom(self):
+    def _scroll(self):
         self.cv.update_idletasks()
         self.cv.yview_moveto(1.0)
 
 
-# ── Sidebar conversation button ────────────────────────────────────────────────
 class ConvBtn(tk.Frame):
     def __init__(self, master, label, sub, on_click, on_close=None):
-        super().__init__(master, bg=SIDEBAR, cursor="hand2")
-        self._selected = False
+        super().__init__(master, bg=SB_MID, cursor="hand2")
+        self._sel = False
         self.bind("<Button-1>", lambda e: on_click())
         self.bind("<Enter>",    lambda e: self._hover(True))
         self.bind("<Leave>",    lambda e: self._hover(False))
 
-        inner = tk.Frame(self, bg=SIDEBAR)
-        inner.pack(fill="x", padx=10, pady=6)
+        inner = tk.Frame(self, bg=SB_MID)
+        inner.pack(fill="x", padx=10, pady=7)
         inner.bind("<Button-1>", lambda e: on_click())
 
-        av = tk.Canvas(inner, width=30, height=30, bg=SIDEBAR,
+        av = tk.Canvas(inner, width=32, height=32, bg=SB_MID,
                        bd=0, highlightthickness=0)
-        av.pack(side="left", padx=(2, 8))
-        av.create_oval(1, 1, 29, 29, fill="#3a3a3a", outline="")
-        av.create_text(15, 15, text=label[0].upper(),
-                       fill="#cccccc", font=("Segoe UI", 10, "bold"))
+        av.pack(side="left", padx=(0,8))
+        av.create_oval(1,1,31,31, fill=CORAL, outline="")
+        av.create_text(16,16, text=label[0].upper(),
+                       fill=WHITE, font=("Trebuchet MS",11,"bold"))
         av.bind("<Button-1>", lambda e: on_click())
 
-        txt = tk.Frame(inner, bg=SIDEBAR)
+        txt = tk.Frame(inner, bg=SB_MID)
         txt.pack(side="left", fill="x", expand=True)
         txt.bind("<Button-1>", lambda e: on_click())
 
-        self.name_lbl = tk.Label(txt, text=label, font=FONTSB,
-                                  bg=SIDEBAR, fg="#e0e0e0", anchor="w")
-        self.name_lbl.pack(fill="x")
-        self.name_lbl.bind("<Button-1>", lambda e: on_click())
+        self.nlbl = tk.Label(txt, text=label, font=FONTSB,
+                              bg=SB_MID, fg=WHITE, anchor="w")
+        self.nlbl.pack(fill="x")
+        self.nlbl.bind("<Button-1>", lambda e: on_click())
 
-        self.sub_lbl = tk.Label(txt, text=sub, font=FONTXS,
-                                 bg=SIDEBAR, fg="#666666", anchor="w")
-        self.sub_lbl.pack(fill="x")
-        self.sub_lbl.bind("<Button-1>", lambda e: on_click())
+        self.slbl = tk.Label(txt, text=sub, font=FONTXS,
+                              bg=SB_MID, fg="#a0c4c0", anchor="w")
+        self.slbl.pack(fill="x")
+        self.slbl.bind("<Button-1>", lambda e: on_click())
 
         self.badge = tk.Label(inner, text="", font=FONTXS,
-                              bg=ACCENT, fg="white", width=2)
+                              bg=AMBER, fg=FG_DARK, width=2)
 
         if on_close:
-            cl = tk.Label(inner, text="×", font=("Segoe UI", 12),
-                          bg=SIDEBAR, fg="#555555", cursor="hand2")
-            cl.pack(side="right", padx=4)
+            cl = tk.Label(inner, text="✕", font=("Trebuchet MS",10),
+                          bg=SB_MID, fg="#8899aa", cursor="hand2")
+            cl.pack(side="right", padx=(0,2))
             cl.bind("<Button-1>", lambda e: on_close())
 
-        self.badge.pack(side="right", padx=(0, 4))
+        self.badge.pack(side="right", padx=(0,4))
 
     def set_badge(self, n):
         if n > 0:
             self.badge.config(text=str(n))
-            self.badge.pack(side="right", padx=(0, 4))
+            self.badge.pack(side="right", padx=(0,4))
         else:
             self.badge.config(text="")
 
     def update_sub(self, t):
-        self.sub_lbl.config(text=t)
+        self.slbl.config(text=t)
 
     def select(self, yes):
-        self._selected = yes
-        c = SIDESEL if yes else SIDEBAR
-        self._set_bg_tree(self, c)
+        self._sel = yes
+        c = SB_SEL if yes else SB_MID
+        self._tree_bg(self, c)
 
-    def _set_bg_tree(self, w, c):
-        try:
-            w.configure(bg=c)
-        except Exception:
-            pass
-        for ch in w.winfo_children():
-            self._set_bg_tree(ch, c)
+    def _tree_bg(self, w, c):
+        try: w.configure(bg=c)
+        except: pass
+        for ch in w.winfo_children(): self._tree_bg(ch, c)
 
     def _hover(self, on):
-        if not self._selected:
-            c = SIDEHOV if on else SIDEBAR
-            self._set_bg_tree(self, c)
+        if not self._sel:
+            self._tree_bg(self, SB_HOV if on else SB_MID)
 
 
-# ── Join window ────────────────────────────────────────────────────────────────
 class JoinWin(tk.Tk):
     def __init__(self):
         super().__init__()
-        self.title("Chat")
-        self.configure(bg=WHITE)
+        self.title("Chat — Join")
+        self.configure(bg=SB_TOP)
         self.resizable(False, False)
         self.result = None
-        w, h = 360, 270
+        w, h = 400, 320
         sw, sh = self.winfo_screenwidth(), self.winfo_screenheight()
         self.geometry(f"{w}x{h}+{(sw-w)//2}+{(sh-h)//2}")
 
-        cv = tk.Canvas(self, width=52, height=52, bg=WHITE,
+        gc = GradientFrame(self, SB_TOP, SB_BOT)
+        gc.place(relx=0, rely=0, relwidth=1, relheight=1)
+
+        card = tk.Frame(gc, bg=WHITE, padx=30, pady=28)
+        card.place(relx=0.5, rely=0.5, anchor="center", width=320)
+
+        cv = tk.Canvas(card, width=56, height=56, bg=WHITE,
                        bd=0, highlightthickness=0)
-        cv.pack(pady=(28, 0))
-        cv.create_oval(2, 2, 50, 50, fill=ACCENT, outline="")
-        cv.create_text(26, 26, text="C", fill="white",
-                       font=("Segoe UI", 20, "bold"))
+        cv.pack(pady=(0,6))
+        cv.create_oval(2,2,54,54, fill=PURPLE, outline="")
+        cv.create_text(28,28, text="💬", font=("Trebuchet MS",20))
 
-        tk.Label(self, text="Chat", font=("Segoe UI", 16, "bold"),
-                 bg=WHITE, fg=FG).pack(pady=(8, 2))
-        tk.Label(self, text="Enter your name to continue",
-                 font=FONTXS, bg=WHITE, fg=DIM).pack()
+        tk.Label(card, text="Welcome to Chat",
+                 font=("Trebuchet MS",15,"bold"),
+                 bg=WHITE, fg=FG_DARK).pack()
+        tk.Label(card, text="Enter your name to get started",
+                 font=FONTXS, bg=WHITE, fg=FG_MID).pack(pady=(2,14))
 
-        ef = tk.Frame(self, bg=LINE, highlightthickness=1,
-                      highlightbackground=LINE, highlightcolor=ACCENT)
-        ef.pack(pady=16, padx=40, fill="x")
-        self.ent = tk.Entry(ef, font=FONT, bg=WHITE, fg=FG,
-                            insertbackground=FG, relief="flat",
+        ef = tk.Frame(card, bg=WHITE,
+                      highlightthickness=2,
+                      highlightbackground=PURPLE_LT,
+                      highlightcolor=PURPLE)
+        ef.pack(fill="x", pady=(0,14))
+        self.ent = tk.Entry(ef, font=FONT, bg=WHITE, fg=FG_DARK,
+                            insertbackground=PURPLE, relief="flat",
                             bd=0, highlightthickness=0, justify="center")
-        self.ent.pack(fill="x", ipady=8, padx=10)
+        self.ent.pack(fill="x", ipady=9, padx=10)
         self.ent.focus()
         self.ent.bind("<Return>", self._go)
         self.ent.bind("<FocusIn>",
-                      lambda e: ef.configure(highlightbackground=ACCENT))
+                      lambda e: ef.configure(highlightbackground=PURPLE))
         self.ent.bind("<FocusOut>",
-                      lambda e: ef.configure(highlightbackground=LINE))
+                      lambda e: ef.configure(highlightbackground=PURPLE_LT))
 
-        tk.Button(self, text="Join →", font=FONTSB,
-                  bg=ACCENT, fg="white", relief="flat",
-                  activebackground="#4f46e5", activeforeground="white",
-                  cursor="hand2", command=self._go,
-                  padx=28, pady=8, bd=0).pack()
+        btn = tk.Button(card, text="Join Now ➤", font=("Trebuchet MS",10,"bold"),
+                        bg=CORAL, fg=WHITE, relief="flat",
+                        activebackground=CORAL_DK, activeforeground=WHITE,
+                        cursor="hand2", command=self._go,
+                        pady=10, bd=0)
+        btn.pack(fill="x")
 
     def _go(self, _=None):
         n = self.ent.get().strip()
@@ -398,124 +489,139 @@ class JoinWin(tk.Tk):
             self.destroy()
 
 
-# ── Main application ───────────────────────────────────────────────────────────
 class App(tk.Tk):
     def __init__(self, name):
         super().__init__()
         self.my_id   = None
         self.my_name = name
         self.users   = []
-        self.panes   = {}    # key -> Pane
-        self.btns    = {}    # key -> ConvBtn
+        self.panes   = {}
+        self.btns    = {}
         self.active  = None
         self.unread  = {}
 
         self.title("Chat")
-        self.configure(bg=WHITE)
-        w, h = 980, 640
+        self.configure(bg=BG_MAIN)
+        w, h = 1020, 660
         sw, sh = self.winfo_screenwidth(), self.winfo_screenheight()
         self.geometry(f"{w}x{h}+{(sw-w)//2}+{(sh-h)//2}")
-        self.minsize(760, 500)
+        self.minsize(780, 500)
 
         self._build()
         self.ws = WS(lambda d: self.after(0, self._handle, d))
         self.ws.connect(name)
 
-    # ── skeleton ──────────────────────────────────────────────────────
     def _build(self):
-        self.side = tk.Frame(self, bg=SIDEBAR, width=230)
-        self.side.pack(side="left", fill="y")
-        self.side.pack_propagate(False)
-        tk.Frame(self.side, bg="#2a2a2a", width=1).pack(side="right", fill="y")
+        sb_outer = tk.Frame(self, bg=SB_TOP, width=235)
+        sb_outer.pack(side="left", fill="y")
+        sb_outer.pack_propagate(False)
 
-        # top
-        top = tk.Frame(self.side, bg=SIDEBAR)
-        top.pack(fill="x", padx=14, pady=(16, 10))
-        tk.Label(top, text="Chat", font=("Segoe UI", 13, "bold"),
-                 bg=SIDEBAR, fg="#f0f0f0").pack(side="left")
+        self._sb_gc = GradientFrame(sb_outer, SB_TOP, SB_BOT)
+        self._sb_gc.place(relx=0, rely=0, relwidth=1, relheight=1)
+
+        top = tk.Frame(self._sb_gc, bg=SB_TOP)
+        top.place(relx=0, rely=0, relwidth=1)
+        tk.Label(top, text="  💬  Chat",
+                 font=("Trebuchet MS",13,"bold"),
+                 bg=SB_TOP, fg=WHITE,
+                 pady=14).pack(side="left")
         self.cnt_lbl = tk.Label(top, text="", font=FONTXS,
-                                 bg=SIDEBAR, fg=GREEN)
-        self.cnt_lbl.pack(side="right")
+                                 bg=SB_TOP, fg=GREEN)
+        self.cnt_lbl.pack(side="right", padx=12)
 
-        tk.Frame(self.side, bg="#2a2a2a", height=1).pack(fill="x")
+        tk.Frame(self._sb_gc, bg="#2a3a7a", height=1).place(
+            relx=0, y=48, relwidth=1)
 
-        # action buttons
-        abf = tk.Frame(self.side, bg=SIDEBAR)
-        abf.pack(fill="x", padx=8, pady=6)
-        self._abtn(abf, "+ New Group",   self._group_dialog)
-        self._abtn(abf, "📢 Broadcast",  self._open_broadcast)
+        inner_host = tk.Frame(self._sb_gc, bg=SB_MID)
+        inner_host.place(relx=0, y=50, relwidth=1, relheight=0.85)
 
-        tk.Frame(self.side, bg="#2a2a2a", height=1).pack(fill="x")
-        tk.Label(self.side, text="DIRECT MESSAGES",
-                 font=("Segoe UI", 7, "bold"), bg=SIDEBAR,
-                 fg="#555555").pack(anchor="w", padx=14, pady=(10, 4))
+        abf = tk.Frame(inner_host, bg=SB_MID)
+        abf.pack(fill="x", padx=8, pady=8)
+        self._sbtn(abf, "＋  New Group",  self._group_dialog, TEAL)
+        self._sbtn(abf, "📢  Broadcast",  self._open_broadcast, AMBER, fg=FG_DARK)
 
-        self.uframe = tk.Frame(self.side, bg=SIDEBAR)
+        tk.Frame(inner_host, bg="#253070", height=1).pack(fill="x", padx=10)
+
+        tk.Label(inner_host, text="ONLINE USERS",
+                 font=("Trebuchet MS",7,"bold"),
+                 bg=SB_MID, fg="#80b4b0",
+                 anchor="w").pack(anchor="w", padx=14, pady=(10,4))
+
+        self.uframe = tk.Frame(inner_host, bg=SB_MID)
         self.uframe.pack(fill="x")
 
-        tk.Frame(self.side, bg="#2a2a2a", height=1).pack(fill="x", pady=(6, 0))
-        tk.Label(self.side, text="CONVERSATIONS",
-                 font=("Segoe UI", 7, "bold"), bg=SIDEBAR,
-                 fg="#555555").pack(anchor="w", padx=14, pady=(8, 4))
+        tk.Frame(inner_host, bg="#253070", height=1).pack(
+            fill="x", padx=10, pady=(6,0))
 
-        conv_wrap = tk.Frame(self.side, bg=SIDEBAR)
+        tk.Label(inner_host, text="CONVERSATIONS",
+                 font=("Trebuchet MS",7,"bold"),
+                 bg=SB_MID, fg="#80b4b0",
+                 anchor="w").pack(anchor="w", padx=14, pady=(8,4))
+
+        conv_wrap = tk.Frame(inner_host, bg=SB_MID)
         conv_wrap.pack(fill="both", expand=True)
-        conv_cv = tk.Canvas(conv_wrap, bg=SIDEBAR, bd=0, highlightthickness=0)
+        conv_cv = tk.Canvas(conv_wrap, bg=SB_MID, bd=0, highlightthickness=0)
         conv_sb = tk.Scrollbar(conv_wrap, orient="vertical",
                                command=conv_cv.yview,
-                               bg=SIDEBAR, troughcolor=SIDEBAR,
+                               bg=SB_MID, troughcolor=SB_MID,
                                highlightthickness=0, bd=0, width=4)
-        self.conv_inner = tk.Frame(conv_cv, bg=SIDEBAR)
+        self.conv_inner = tk.Frame(conv_cv, bg=SB_MID)
         self.conv_inner.bind("<Configure>",
-            lambda e: conv_cv.configure(
-                scrollregion=conv_cv.bbox("all")))
-        conv_cv.create_window((0, 0), window=self.conv_inner, anchor="nw")
+            lambda e: conv_cv.configure(scrollregion=conv_cv.bbox("all")))
+        conv_cv.create_window((0,0), window=self.conv_inner, anchor="nw")
         conv_cv.configure(yscrollcommand=conv_sb.set)
         conv_cv.pack(side="left", fill="both", expand=True)
         conv_sb.pack(side="right", fill="y")
 
-        # me bar
-        tk.Frame(self.side, bg="#2a2a2a", height=1).pack(fill="x", side="bottom")
-        me_f = tk.Frame(self.side, bg="#111111")
-        me_f.pack(fill="x", side="bottom")
-        me_i = tk.Frame(me_f, bg="#111111")
-        me_i.pack(fill="x", padx=10, pady=8)
-        me_av = tk.Canvas(me_i, width=28, height=28, bg="#111111",
-                          bd=0, highlightthickness=0)
-        me_av.pack(side="left", padx=(0, 8))
-        me_av.create_oval(1, 1, 27, 27, fill=ACCENT, outline="")
-        me_av.create_text(14, 14,
-            text=self.my_name[0].upper() if self.my_name else "?",
-            fill="white", font=("Segoe UI", 9, "bold"))
-        self.me_lbl = tk.Label(me_i, text=self.my_name,
-                               font=FONTSB, bg="#111111", fg="#cccccc",
-                               anchor="w")
-        self.me_lbl.pack(side="left", fill="x", expand=True)
-        tk.Label(me_i, text="●", font=("Segoe UI", 8),
-                 bg="#111111", fg=GREEN).pack(side="right")
+        me_f = tk.Frame(self._sb_gc, bg=SB_TOP)
+        me_f.place(relx=0, rely=0.88, relwidth=1, relheight=0.12)
+        tk.Frame(me_f, bg="#2a3a7a", height=1).pack(fill="x")
+        me_i = tk.Frame(me_f, bg=SB_TOP)
+        me_i.pack(fill="x", padx=12, pady=8)
 
-        # content
-        self.content = tk.Frame(self, bg=BG)
+        me_av = tk.Canvas(me_i, width=30, height=30, bg=SB_TOP,
+                          bd=0, highlightthickness=0)
+        me_av.pack(side="left", padx=(0,8))
+        me_av.create_oval(1,1,29,29, fill=AMBER, outline="")
+        me_av.create_text(15,15,
+            text=self.my_name[0].upper() if self.my_name else "?",
+            fill=FG_DARK, font=("Trebuchet MS",10,"bold"))
+
+        self.me_lbl = tk.Label(me_i, text=self.my_name,
+                               font=FONTSB, bg=SB_TOP, fg=WHITE, anchor="w")
+        self.me_lbl.pack(side="left", fill="x", expand=True)
+        tk.Label(me_i, text="●", font=("Trebuchet MS",8),
+                 bg=SB_TOP, fg=GREEN).pack(side="right")
+
+        # ── content area ──────────────────────────────────────────────
+        self.content = tk.Frame(self, bg=CHAT_BG)
         self.content.pack(side="right", fill="both", expand=True)
         self._placeholder()
 
-    def _abtn(self, parent, text, cmd):
-        tk.Button(parent, text=text, font=FONTXS,
-                  bg="#252525", fg="#cccccc", relief="flat",
-                  activebackground="#333333", activeforeground="#ffffff",
-                  cursor="hand2", command=cmd,
-                  anchor="w", padx=10, pady=5, bd=0).pack(fill="x", pady=2)
+    def _sbtn(self, parent, text, cmd, bg=PURPLE, fg=WHITE):
+        b = tk.Button(parent, text=text, font=FONTXS,
+                      bg=bg, fg=fg, relief="flat",
+                      activebackground=CORAL, activeforeground=WHITE,
+                      cursor="hand2", command=cmd,
+                      anchor="w", padx=12, pady=7, bd=0)
+        b.pack(fill="x", pady=3)
 
     def _placeholder(self):
-        self.ph = tk.Frame(self.content, bg=BG)
+        self.ph = tk.Frame(self.content, bg=CHAT_BG)
         self.ph.place(relx=0.5, rely=0.5, anchor="center")
-        tk.Label(self.ph, text="Select a conversation",
-                 font=("Segoe UI", 13, "bold"), bg=BG, fg=FG).pack()
+        cv = tk.Canvas(self.ph, width=80, height=80, bg=CHAT_BG,
+                       bd=0, highlightthickness=0)
+        cv.pack(pady=(0,12))
+        cv.create_oval(4,4,76,76, fill=BG_MAIN, outline=PURPLE_LT, width=2)
+        cv.create_text(40,40, text="💬", font=("Trebuchet MS",28))
+        tk.Label(self.ph, text="Pick a conversation",
+                 font=("Trebuchet MS",14,"bold"),
+                 bg=CHAT_BG, fg=FG_DARK).pack()
         tk.Label(self.ph,
-                 text="Choose from the sidebar or start a new chat",
-                 font=FONTXS, bg=BG, fg=DIM).pack(pady=4)
+                 text="Select someone from the sidebar or create a group",
+                 font=FONTXS, bg=CHAT_BG, fg=FG_MID).pack(pady=4)
 
-    # ── websocket handler ─────────────────────────────────────────────
+    # ── ws handler ────────────────────────────────────────────────────
     def _handle(self, d):
         t = d.get("type")
 
@@ -529,33 +635,57 @@ class App(tk.Tk):
             self.cnt_lbl.config(text=f"● {len(d['users'])} online")
             self._refresh_users()
 
+        elif t == "group_left":
+            # Someone else left a group I am in
+            remaining = d.get("remaining", [])
+            gn        = d.get("group_name", "Group")
+            leaver    = d["from"]
+            ts        = d["time"]
+            # Find the matching pane: a group key that contains from_id and me
+            from_id = d["from_id"]
+            for key, pane in list(self.panes.items()):
+                if key == "bc": continue
+                if isinstance(key, frozenset) and from_id in key and self.my_id in key:
+                    pane.push_system(f"{leaver} left the group", ts)
+                    if key in self.btns:
+                        self.btns[key].update_sub(f"{leaver} left the group")
+                    break
+
+        elif t == "group_created":
+            parts = frozenset(d["to"] + [d["from_id"]])
+            if parts not in self.panes:
+                gn = d.get("group_name", "Group")
+                self._new_conv(parts, gn, "Group chat", show=False, is_group=True)
+                self.panes[parts]._group_name = gn
+                self.panes[parts].push_system(
+                    f'{d["from"]} added you to "{gn}"', d["time"])
+                self.btns[parts].update_sub(f'Added by {d["from"]}')
+
         elif t == "private":
-            participants = frozenset(d["to"] + [d["from_id"]])
-            key          = participants
-            mine         = d["from_id"] == self.my_id
-            group_name   = d.get("group_name", "")
-            is_group     = len(participants) > 2
+            parts = frozenset(d["to"] + [d["from_id"]])
+            key   = parts
+            mine  = d["from_id"] == self.my_id
+            gn    = d.get("group_name","")
+            is_grp = len(parts) > 2
 
             if key not in self.panes:
-                # DM arriving for first time, or group message before group_created was processed
-                if is_group:
-                    title = group_name or ", ".join(
+                if is_grp:
+                    title = gn or ", ".join(
                         self._resolve(set(d["to"]) | {d["from_id"]}))
-                    self._new_conv(key, title, "Group chat", show=False)
+                    self._new_conv(key, title, "Group chat", show=False, is_group=True)
                 else:
-                    title = self._resolve({d["from_id"]})[0] if not mine else \
-                            self._resolve({uid for uid in key if uid != self.my_id})[0]
+                    title = (self._resolve({d["from_id"]})[0] if not mine
+                             else self._resolve(
+                                 {i for i in key if i != self.my_id})[0])
                     self._new_conv(key, title, "Private", show=False)
 
             if key in self.panes:
-                mk = d.get("msg_kind", "text")
+                mk = d.get("msg_kind","text")
                 if mk == "file":
                     self.panes[key].push_file(
-                        d["from"],
-                        d.get("file_name", "file"),
-                        d.get("file_mimetype", ""),
-                        d.get("file_data", ""),
-                        d["time"], mine=mine)
+                        d["from"], d.get("file_name","file"),
+                        d.get("file_mimetype",""),
+                        d.get("file_data",""), d["time"], mine=mine)
                     preview = f"📎 {d.get('file_name','file')}"
                 else:
                     self.panes[key].push_text(
@@ -564,50 +694,33 @@ class App(tk.Tk):
 
                 if key in self.btns:
                     self.btns[key].update_sub(
-                        preview[:30] + "…" if len(preview) > 30 else preview)
+                        preview[:30]+"…" if len(preview)>30 else preview)
                     if self.active != key:
-                        self.unread[key] = self.unread.get(key, 0) + 1
+                        self.unread[key] = self.unread.get(key,0)+1
                         self.btns[key].set_badge(self.unread[key])
-
-        elif t == "group_created":
-            # Another user created a group and added me — show it immediately
-            participants = frozenset(d["to"] + [d["from_id"]])
-            key          = participants
-            group_name   = d.get("group_name", "Group")
-            if key not in self.panes:
-                self._new_conv(key, group_name, "Group chat", show=False)
-                self.panes[key]._group_name = group_name
-                # Show a system notice inside the pane
-                self.panes[key].push_text(
-                    "System",
-                    f'{d["from"]} added you to "{group_name}"',
-                    d["time"], mine=False)
-                self.btns[key].update_sub(f'Added by {d["from"]}')
 
         elif t == "broadcast":
             key  = "bc"
             mine = d["from"] == self.my_name
             if key not in self.panes:
                 self._new_conv(key, "Broadcast", "Everyone", show=False)
-            mk = d.get("msg_kind", "text")
+            mk = d.get("msg_kind","text")
             if mk == "file":
                 self.panes[key].push_file(
-                    d["from"],
-                    d.get("file_name", "file"),
-                    d.get("file_mimetype", ""),
-                    d.get("file_data", ""),
-                    d["time"], mine=mine)
+                    d["from"], d.get("file_name","file"),
+                    d.get("file_mimetype",""),
+                    d.get("file_data",""), d["time"], mine=mine)
                 preview = f"📎 {d.get('file_name','file')}"
             else:
                 self.panes[key].push_text(
                     d["from"], d["text"], d["time"], mine=mine)
-                preview = ("You: " if mine else d["from"] + ": ") + d["text"]
+                preview = ("You: " if mine else d["from"]+": ")+d["text"]
 
             if key in self.btns:
                 self.btns[key].update_sub(
-                    preview[:30] + "…" if len(preview) > 30 else preview)
+                    preview[:30]+"…" if len(preview)>30 else preview)
                 if self.active != key:
-                    self.unread[key] = self.unread.get(key, 0) + 1
+                    self.unread[key] = self.unread.get(key,0)+1
                     self.btns[key].set_badge(self.unread[key])
 
         elif t == "_error":
@@ -615,50 +728,67 @@ class App(tk.Tk):
 
     # ── sidebar users ─────────────────────────────────────────────────
     def _refresh_users(self):
-        for w in self.uframe.winfo_children():
-            w.destroy()
+        for w in self.uframe.winfo_children(): w.destroy()
         for u in self.users:
-            row = tk.Frame(self.uframe, bg=SIDEBAR, cursor="hand2")
+            row = tk.Frame(self.uframe, bg=SB_MID, cursor="hand2")
             row.pack(fill="x", padx=10, pady=2)
             row.bind("<Button-1>",
-                     lambda e, i=u["id"], n=u["name"]: self._open_private(i, n))
-            row.bind("<Enter>", lambda e, r=row: r.configure(bg=SIDEHOV))
-            row.bind("<Leave>", lambda e, r=row: r.configure(bg=SIDEBAR))
-            tk.Label(row, text="●", font=("Segoe UI", 7),
-                     bg=SIDEBAR, fg=GREEN).pack(side="left", padx=(4, 4))
+                     lambda e,i=u["id"],n=u["name"]: self._open_private(i,n))
+            row.bind("<Enter>", lambda e,r=row: r.configure(bg=SB_HOV))
+            row.bind("<Leave>", lambda e,r=row: r.configure(bg=SB_MID))
+
+            dot = tk.Label(row, text="●", font=("Trebuchet MS",7),
+                           bg=SB_MID, fg=GREEN)
+            dot.pack(side="left", padx=(6,4))
+            dot.bind("<Button-1>",
+                     lambda e,i=u["id"],n=u["name"]: self._open_private(i,n))
+
             lbl = tk.Label(row, text=u["name"], font=FONTXS,
-                           bg=SIDEBAR, fg="#cccccc", anchor="w", pady=4)
+                           bg=SB_MID, fg=WHITE, anchor="w", pady=5)
             lbl.pack(side="left", fill="x", expand=True)
             lbl.bind("<Button-1>",
-                     lambda e, i=u["id"], n=u["name"]: self._open_private(i, n))
+                     lambda e,i=u["id"],n=u["name"]: self._open_private(i,n))
 
-    # ── conversation management ───────────────────────────────────────
-    def _new_conv(self, key, title, sub, show=True):
-        """Create pane + sidebar entry. show=False means add silently."""
-        pane = Pane(self.content, title,
-                    lambda txt, k=key: self._send_text(k, txt),
-                    lambda path, k=key: self._send_file(k, path))
-        self.panes[key] = pane
+    # ── conversation management ────────────────────────────────────────
+    def _new_conv(self, key, title, sub, show=True, is_group=False):
+        p = Pane(self.content, title,
+                 lambda txt, k=key: self._send_text(k, txt),
+                 lambda path, k=key: self._send_file(k, path),
+                 leave_cb=lambda k=key: self._leave_group(k) if is_group else None,
+                 is_group=is_group)
+        self.panes[key] = p
         self.unread[key] = 0
 
         btn = ConvBtn(self.conv_inner, title, sub,
                       on_click=lambda k=key: self._show(k),
-                      on_close=lambda k=key: self._close_conv(k))
+                      on_close=lambda k=key: self._close(k))
         btn.pack(fill="x")
         self.btns[key] = btn
+        if show: self._show(key)
 
-        if show:
-            self._show(key)
+    def _leave_group(self, key):
+        """User clicks Leave — notify server, lock input, keep pane visible."""
+        pane = self.panes.get(key)
+        if not pane or pane._left:
+            return
+        # remaining members = group key minus me
+        remaining = [i for i in key if i != self.my_id]
+        self.ws.send({
+            "type":       "group_left",
+            "remaining":  remaining,
+            "group_name": pane._group_name,
+        })
+        pane.lock_input()
+        if key in self.btns:
+            self.btns[key].update_sub("You left this group")
 
     def _show(self, key):
-        if self.active == key:
-            return
+        if self.active == key: return
         if self.active and self.active in self.btns:
             self.btns[self.active].select(False)
-        if hasattr(self, "ph") and self.ph.winfo_exists():
+        if hasattr(self,"ph") and self.ph.winfo_exists():
             self.ph.destroy()
-        for p in self.panes.values():
-            p.place_forget()
+        for p in self.panes.values(): p.place_forget()
         self.panes[key].place(relx=0, rely=0, relwidth=1, relheight=1)
         self.active = key
         self.unread[key] = 0
@@ -666,162 +796,134 @@ class App(tk.Tk):
             self.btns[key].set_badge(0)
             self.btns[key].select(True)
 
-    def _close_conv(self, key):
+    def _close(self, key):
         if key in self.panes:
-            self.panes[key].destroy()
-            del self.panes[key]
+            self.panes[key].destroy(); del self.panes[key]
         if key in self.btns:
-            self.btns[key].destroy()
-            del self.btns[key]
+            self.btns[key].destroy(); del self.btns[key]
         if self.active == key:
             self.active = None
             rem = list(self.panes.keys())
-            if rem:
-                self._show(rem[-1])
-            else:
-                self._placeholder()
+            if rem: self._show(rem[-1])
+            else:   self._placeholder()
 
     # ── openers ───────────────────────────────────────────────────────
     def _open_private(self, uid, uname):
         key = frozenset([self.my_id, uid])
-        if key in self.panes:
-            self._show(key)
-        else:
-            self._new_conv(key, uname, "Private")
+        if key in self.panes: self._show(key)
+        else: self._new_conv(key, uname, "Private")
 
     def _open_broadcast(self):
-        if "bc" in self.panes:
-            self._show("bc")
-        else:
-            self._new_conv("bc", "Broadcast", "Everyone")
+        if "bc" in self.panes: self._show("bc")
+        else: self._new_conv("bc", "Broadcast", "Everyone")
 
     def _group_dialog(self):
         if not self.users:
-            messagebox.showinfo("Group Chat", "No other users online.")
-            return
+            messagebox.showinfo("Group Chat","No other users online."); return
 
         dlg = tk.Toplevel(self)
         dlg.title("New Group Chat")
-        dlg.configure(bg=WHITE)
-        dlg.geometry("300x390")
-        dlg.resizable(False, False)
+        dlg.configure(bg=BG_MAIN)
+        dlg.geometry("320x420")
+        dlg.resizable(False,False)
         dlg.grab_set()
 
-        tk.Label(dlg, text="New Group Chat",
-                 font=("Segoe UI", 13, "bold"), bg=WHITE, fg=FG).pack(pady=(20, 4))
-        tk.Label(dlg, text="Select members to add",
-                 font=FONTXS, bg=WHITE, fg=DIM).pack()
-        tk.Frame(dlg, bg=LINE, height=1).pack(fill="x", padx=20, pady=10)
+        hdr = tk.Frame(dlg, bg=PURPLE, pady=14)
+        hdr.pack(fill="x")
+        tk.Label(hdr, text="New Group Chat",
+                 font=("Trebuchet MS",13,"bold"),
+                 bg=PURPLE, fg=WHITE).pack()
+        tk.Label(hdr, text="Select members",
+                 font=FONTXS, bg=PURPLE, fg=PURPLE_LT).pack()
+
+        body = tk.Frame(dlg, bg=BG_MAIN)
+        body.pack(fill="both", expand=True, padx=20, pady=12)
 
         vs = {}
         for u in self.users:
             v = tk.BooleanVar()
             vs[u["id"]] = (v, u["name"])
-            row = tk.Frame(dlg, bg=WHITE)
-            row.pack(fill="x", padx=24, pady=3)
-            tk.Label(row, text="●", font=("Segoe UI", 7),
-                     bg=WHITE, fg=GREEN).pack(side="left", padx=(0, 6))
+            row = tk.Frame(body, bg=BG_MAIN)
+            row.pack(fill="x", pady=3)
+            tk.Label(row, text="●", font=("Trebuchet MS",7),
+                     bg=BG_MAIN, fg=GREEN).pack(side="left", padx=(0,6))
             tk.Checkbutton(row, text=u["name"], variable=v,
-                           font=FONT, bg=WHITE, fg=FG,
-                           activebackground=WHITE, selectcolor=BG,
+                           font=FONT, bg=BG_MAIN, fg=FG_DARK,
+                           activebackground=BG_MAIN,
+                           selectcolor=WHITE,
                            highlightthickness=0, bd=0).pack(side="left")
 
-        tk.Frame(dlg, bg=LINE, height=1).pack(fill="x", padx=20, pady=10)
-        tk.Label(dlg, text="Group name (optional)",
-                 font=FONTXS, bg=WHITE, fg=DIM).pack()
-        nf = tk.Frame(dlg, bg=LINE, highlightthickness=1,
-                      highlightbackground=LINE, highlightcolor=ACCENT)
-        nf.pack(padx=24, fill="x", pady=6)
-        name_ent = tk.Entry(nf, font=FONT, bg=WHITE, fg=FG,
-                            insertbackground=FG, relief="flat",
+        tk.Frame(body, bg=LINE, height=1).pack(fill="x", pady=10)
+        tk.Label(body, text="Group name (optional)",
+                 font=FONTXS, bg=BG_MAIN, fg=FG_MID).pack(anchor="w")
+
+        ef = tk.Frame(body, bg=WHITE, highlightthickness=2,
+                      highlightbackground=PURPLE_LT, highlightcolor=PURPLE)
+        ef.pack(fill="x", pady=6)
+        name_ent = tk.Entry(ef, font=FONT, bg=WHITE, fg=FG_DARK,
+                            insertbackground=PURPLE, relief="flat",
                             bd=0, highlightthickness=0)
-        name_ent.pack(fill="x", ipady=6, padx=8)
+        name_ent.pack(fill="x", ipady=7, padx=10)
 
         def create():
-            sel = [uid for uid, (v, _) in vs.items() if v.get()]
+            sel = [uid for uid,(v,_) in vs.items() if v.get()]
             if not sel:
-                messagebox.showwarning("Group Chat",
-                                       "Select at least one member.",
-                                       parent=dlg)
-                return
-            grp_name = name_ent.get().strip()
-            if not grp_name:
-                grp_name = ", ".join(
-                    [n for _, (v, n) in vs.items() if v.get()])
+                messagebox.showwarning("Group","Select at least one member.",
+                                       parent=dlg); return
+            gn = name_ent.get().strip() or \
+                 ", ".join([n for _,(v,n) in vs.items() if v.get()])
             dlg.destroy()
             key = frozenset(sel + [self.my_id])
-            if key in self.panes:
-                self._show(key)
+            if key in self.panes: self._show(key)
             else:
-                # Creator sees the group immediately
-                self._new_conv(key, grp_name, "Group chat", show=True)
-                self.panes[key]._group_name = grp_name
-                # Notify all members right away so they see the group too
-                self.ws.send({
-                    "type":       "group_created",
-                    "to":         sel,          # everyone except creator
-                    "group_name": grp_name,
-                })
+                self._new_conv(key, gn, "Group chat", show=True, is_group=True)
+                self.panes[key]._group_name = gn
+                self.ws.send({"type":"group_created","to":sel,"group_name":gn})
 
-        tk.Button(dlg, text="Create Group", font=FONTSB,
-                  bg=ACCENT, fg="white", relief="flat",
-                  activebackground="#4f46e5", cursor="hand2",
-                  command=create, padx=20, pady=8, bd=0).pack(pady=4)
+        tk.Button(body, text="Create Group ➤",
+                  font=("Trebuchet MS",10,"bold"),
+                  bg=CORAL, fg=WHITE, relief="flat",
+                  activebackground=CORAL_DK, cursor="hand2",
+                  command=create, pady=10, bd=0).pack(fill="x", pady=4)
 
-    # ── send text ─────────────────────────────────────────────────────
+    # ── send ──────────────────────────────────────────────────────────
     def _send_text(self, key, text):
-        group_name = getattr(self.panes.get(key), "_group_name", "")
+        gn = getattr(self.panes.get(key),"_group_name","")
         if key == "bc":
-            self.ws.send({"type": "broadcast", "text": text,
-                          "msg_kind": "text"})
+            self.ws.send({"type":"broadcast","text":text,"msg_kind":"text"})
         else:
-            self.ws.send({"type": "private",
-                          "to": [i for i in key if i != self.my_id],
-                          "text": text,
-                          "group_name": group_name,
-                          "msg_kind": "text"})
+            self.ws.send({"type":"private",
+                          "to":[i for i in key if i!=self.my_id],
+                          "text":text,"group_name":gn,"msg_kind":"text"})
 
-    # ── send file ─────────────────────────────────────────────────────
     def _send_file(self, key, path):
         try:
             fname = os.path.basename(path)
-            mime, _ = mimetypes.guess_type(path)
+            mime,_ = mimetypes.guess_type(path)
             mime = mime or "application/octet-stream"
-
-            with open(path, "rb") as f:
+            with open(path,"rb") as f:
                 b64 = base64.b64encode(f.read()).decode()
-
-            group_name = getattr(self.panes.get(key), "_group_name", "")
-
+            gn = getattr(self.panes.get(key),"_group_name","")
             if key == "bc":
-                self.ws.send({
-                    "type":          "broadcast",
-                    "msg_kind":      "file",
-                    "file_data":     b64,
-                    "file_name":     fname,
-                    "file_mimetype": mime,
-                })
+                self.ws.send({"type":"broadcast","msg_kind":"file",
+                              "file_data":b64,"file_name":fname,
+                              "file_mimetype":mime})
             else:
-                self.ws.send({
-                    "type":          "private",
-                    "to":            [i for i in key if i != self.my_id],
-                    "group_name":    group_name,
-                    "msg_kind":      "file",
-                    "file_data":     b64,
-                    "file_name":     fname,
-                    "file_mimetype": mime,
-                })
+                self.ws.send({"type":"private",
+                              "to":[i for i in key if i!=self.my_id],
+                              "group_name":gn,"msg_kind":"file",
+                              "file_data":b64,"file_name":fname,
+                              "file_mimetype":mime})
         except Exception as e:
             messagebox.showerror("File error", str(e))
 
-    # ── resolve ids → names ───────────────────────────────────────────
     def _resolve(self, ids):
-        m = {u["id"]: u["name"] for u in self.users}
+        m = {u["id"]:u["name"] for u in self.users}
         m[self.my_id] = self.my_name
-        return [m.get(i, i) for i in ids]
+        return [m.get(i,i) for i in ids]
 
 
-# ── entry ──────────────────────────────────────────────────────────────────────
+# ── entry ──────────────────────────────────────────────────────────────
 if __name__ == "__main__":
     j = JoinWin()
     j.mainloop()
