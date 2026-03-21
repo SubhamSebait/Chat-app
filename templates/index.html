@@ -1,0 +1,869 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Nexus</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/socket.io/4.7.2/socket.io.min.js"></script>
+<style>
+* { box-sizing: border-box; margin: 0; padding: 0; }
+
+:root {
+  --light:   #c8c8c8;
+  --gold:    #b5953a;
+  --gold2:   #d4af50;
+  --mid:     #6b6b6b;
+  --dark:    #3a3a3a;
+  --darker:  #222222;
+  --black:   #1a1a1a;
+  --text:    #e8e8e8;
+  --textsub: #a0a0a0;
+}
+
+body {
+  font-family: 'Segoe UI', sans-serif;
+  background: var(--black);
+  height: 100vh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text);
+}
+
+/* ── LOGIN ─────────────────────────────── */
+#login-screen {
+  background: var(--darker);
+  border: 1px solid var(--gold);
+  border-radius: 12px;
+  padding: 44px 36px;
+  width: 340px;
+  text-align: center;
+  box-shadow: 0 0 40px rgba(181,149,58,0.15);
+}
+#login-screen h2 {
+  font-size: 24px; margin-bottom: 6px;
+  color: var(--gold2); letter-spacing: 1px;
+}
+#login-screen p { color: var(--textsub); font-size: 13px; margin-bottom: 28px; }
+#login-screen input {
+  width: 100%; padding: 11px 14px;
+  background: var(--dark); border: 1px solid var(--mid);
+  border-radius: 6px; color: var(--text);
+  font-size: 14px; margin-bottom: 12px; outline: none;
+}
+#login-screen input:focus { border-color: var(--gold); }
+#login-screen input::placeholder { color: var(--mid); }
+#login-screen button {
+  width: 100%; padding: 11px;
+  background: var(--gold); color: var(--black);
+  border: none; border-radius: 6px;
+  font-size: 15px; font-weight: 700; cursor: pointer;
+  letter-spacing: 0.5px;
+}
+#login-screen button:hover { background: var(--gold2); }
+#login-error { color: #e05050; font-size: 13px; margin-top: 8px; min-height: 18px; }
+
+/* ── APP — FULL SCREEN ──────────────────── */
+#app {
+  display: none;
+  width: 100vw; height: 100vh;
+  flex-direction: row;
+  background: var(--black);
+}
+
+/* ── SIDEBAR ────────────────────────────── */
+#sidebar {
+  width: 260px; flex-shrink: 0;
+  display: flex; flex-direction: column;
+  background: var(--darker);
+  border-right: 1px solid var(--dark);
+  height: 100%;
+}
+#sidebar-header {
+  padding: 20px 18px 14px;
+  border-bottom: 1px solid var(--dark);
+}
+#sidebar-header h3 {
+  font-size: 16px; color: var(--gold2);
+  letter-spacing: 0.5px;
+}
+#my-name      { font-size: 12px; color: var(--textsub); margin-top: 4px; }
+#online-count { font-size: 12px; color: var(--gold);    margin-top: 3px; }
+
+#user-list { flex: 1; overflow-y: auto; padding: 8px 0; }
+#user-list::-webkit-scrollbar { width: 4px; }
+#user-list::-webkit-scrollbar-track { background: transparent; }
+#user-list::-webkit-scrollbar-thumb { background: var(--dark); border-radius: 4px; }
+
+.user-item {
+  display: flex; align-items: center;
+  justify-content: space-between;
+  padding: 11px 16px; cursor: pointer;
+  border-radius: 6px; margin: 2px 8px;
+  transition: background 0.12s;
+}
+.user-item:hover  { background: var(--dark); }
+.user-item.active { background: rgba(181,149,58,0.15); border-left: 3px solid var(--gold); padding-left: 13px; }
+.user-left { display: flex; align-items: center; gap: 9px; }
+.dot   { width: 8px; height: 8px; background: #4caf50; border-radius: 50%; flex-shrink: 0; }
+.user-name { font-size: 14px; color: var(--text); }
+.badge {
+  background: var(--gold); color: var(--black);
+  border-radius: 10px; font-size: 11px; font-weight: 700;
+  padding: 2px 7px; display: none;
+}
+
+#sidebar-btns {
+  padding: 12px 10px 16px;
+  border-top: 1px solid var(--dark);
+  display: flex; flex-direction: column; gap: 8px;
+}
+#sidebar-btns button {
+  padding: 9px 12px; border-radius: 6px;
+  border: 1px solid var(--dark); background: var(--dark);
+  font-size: 13px; cursor: pointer; text-align: left;
+  color: var(--text); transition: background 0.12s;
+}
+#sidebar-btns button:hover { background: var(--mid); }
+#btn-group     { border-color: rgba(181,149,58,0.3) !important; color: var(--gold2) !important; }
+#btn-broadcast { border-color: rgba(181,149,58,0.2) !important; color: var(--light) !important; }
+
+/* ── CHAT WRAP ──────────────────────────── */
+#chat-wrap {
+  flex: 1; display: flex; flex-direction: column;
+  background: var(--black); height: 100%; overflow: hidden;
+}
+
+/* ── LOBBY ──────────────────────────────── */
+#lobby {
+  flex: 1; overflow-y: auto; padding: 40px 48px;
+  display: flex; flex-direction: column; align-items: flex-start;
+}
+#lobby::-webkit-scrollbar { width: 4px; }
+#lobby::-webkit-scrollbar-thumb { background: var(--dark); border-radius: 4px; }
+
+#lobby-card {
+  background: var(--darker);
+  border: 1px solid var(--dark);
+  border-radius: 12px;
+  padding: 32px 30px;
+  width: 100%; max-width: 600px;
+}
+#lobby-card h2 { font-size: 22px; color: var(--gold2); margin-bottom: 4px; }
+#lobby-card .sub { color: var(--textsub); font-size: 13px; margin-bottom: 24px; }
+
+#lobby-status {
+  display: flex; align-items: center; gap: 9px;
+  background: rgba(76,175,80,0.08);
+  border: 1px solid rgba(76,175,80,0.25);
+  border-radius: 8px; padding: 10px 14px;
+  font-size: 13px; color: #6fcf7f; margin-bottom: 24px;
+}
+#lobby-status .sdot { width:9px; height:9px; background:#4caf50; border-radius:50%; flex-shrink:0; }
+
+.lobby-section { margin-bottom: 26px; }
+.lobby-section h4 {
+  font-size: 11px; color: var(--gold);
+  text-transform: uppercase; letter-spacing: 1px; margin-bottom: 12px;
+}
+
+#lobby-peer-list { display: flex; flex-direction: column; gap: 8px; }
+.peer-row {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 12px 14px;
+  border: 1px solid var(--dark);
+  border-radius: 8px; background: var(--dark);
+}
+.peer-row .pleft { display: flex; align-items: center; gap: 9px; }
+.peer-row .pdot  { width:8px; height:8px; background:#4caf50; border-radius:50%; }
+.peer-row .pname { font-size: 14px; color: var(--text); }
+.peer-row button {
+  padding: 6px 16px; background: var(--gold); color: var(--black);
+  border: none; border-radius: 6px; font-size: 12px;
+  font-weight: 700; cursor: pointer;
+}
+.peer-row button:hover { background: var(--gold2); }
+#lobby-empty { color: var(--mid); font-size: 13px; padding: 12px 0; }
+
+.action-row { display: flex; gap: 10px; }
+.action-row button {
+  flex: 1; padding: 12px; border-radius: 8px;
+  border: 1px solid var(--dark); font-size: 13px;
+  cursor: pointer; background: var(--dark); color: var(--text);
+  transition: background 0.12s;
+}
+.action-row button:hover { background: var(--mid); }
+#ab-group     { border-color: rgba(181,149,58,0.3) !important; color: var(--gold2) !important; }
+#ab-broadcast { border-color: rgba(200,200,200,0.15) !important; color: var(--light) !important; }
+
+.how-to { font-size: 13px; color: var(--textsub); line-height: 2; }
+
+/* ── CHAT PANEL ─────────────────────────── */
+#chat-panel {
+  display: none; flex-direction: column;
+  flex: 1; overflow: hidden;
+}
+#chat-header {
+  padding: 16px 24px;
+  background: var(--darker);
+  border-bottom: 1px solid var(--dark);
+  display: flex; align-items: center;
+  justify-content: space-between; flex-shrink: 0;
+}
+#chat-title    { font-size: 16px; font-weight: 600; color: var(--gold2); }
+#chat-subtitle { font-size: 12px; color: var(--textsub); margin-top: 2px; }
+#typing-lbl    { font-size: 12px; color: var(--gold); min-height: 16px; }
+
+#messages {
+  flex: 1; overflow-y: auto;
+  padding: 24px 28px;
+  display: flex; flex-direction: column; gap: 8px;
+}
+#messages::-webkit-scrollbar { width: 4px; }
+#messages::-webkit-scrollbar-thumb { background: var(--dark); border-radius: 4px; }
+
+.msg-row { display: flex; flex-direction: column; max-width: 60%; }
+.msg-row.me     { align-self: flex-end;   align-items: flex-end; }
+.msg-row.them   { align-self: flex-start; align-items: flex-start; }
+.msg-row.system { align-self: center; max-width: 100%; }
+
+.msg-sender { font-size: 11px; color: var(--gold); margin-bottom: 3px; }
+.bubble {
+  padding: 10px 16px; border-radius: 16px;
+  font-size: 14px; line-height: 1.5; word-break: break-word;
+}
+.me   .bubble {
+  background: var(--gold);
+  color: var(--black);
+  border-bottom-right-radius: 4px;
+  font-weight: 500;
+}
+.them .bubble {
+  background: var(--darker);
+  color: var(--text);
+  border-bottom-left-radius: 4px;
+  border: 1px solid var(--dark);
+}
+.system .bubble {
+  background: transparent;
+  color: var(--mid); font-size: 12px; font-style: italic;
+}
+.msg-time { font-size: 10px; color: var(--mid); margin-top: 3px; padding: 0 4px; }
+
+#input-area {
+  padding: 12px 24px;
+  background: var(--darker);
+  border-top: 1px solid var(--dark);
+  display: flex; align-items: center; gap: 10px; flex-shrink: 0;
+}
+#msg-input {
+  flex: 1; padding: 12px 18px;
+  background: var(--dark);
+  border: 1px solid var(--mid);
+  border-radius: 24px; color: var(--text);
+  font-size: 14px; outline: none;
+}
+#msg-input:focus { border-color: var(--gold); }
+#msg-input::placeholder { color: var(--mid); }
+#send-btn {
+  padding: 12px 24px; background: var(--gold);
+  color: var(--black); border: none; border-radius: 24px;
+  font-size: 14px; font-weight: 700; cursor: pointer;
+  letter-spacing: 0.5px;
+}
+#send-btn:hover { background: var(--gold2); }
+#file-btn {
+  width: 42px; height: 42px;
+  background: var(--dark); border: 1px solid var(--mid);
+  border-radius: 50%; color: var(--light);
+  font-size: 18px; cursor: pointer; display: flex;
+  align-items: center; justify-content: center;
+  flex-shrink: 0; transition: border-color 0.12s;
+}
+#file-btn:hover { border-color: var(--gold); color: var(--gold); }
+#file-input { display: none; }
+
+/* file preview bar */
+#file-preview {
+  display: none; align-items: center; gap: 10px;
+  padding: 8px 24px; background: var(--darker);
+  border-top: 1px solid var(--dark);
+}
+#file-preview-name { font-size: 13px; color: var(--gold2); flex: 1; }
+#file-preview-cancel {
+  font-size: 12px; color: var(--mid); cursor: pointer; padding: 4px 8px;
+  border: 1px solid var(--dark); border-radius: 4px; background: none;
+  color: var(--light);
+}
+#file-preview-cancel:hover { border-color: var(--gold); color: var(--gold); }
+
+/* message media */
+.msg-img {
+  max-width: 260px; max-height: 200px;
+  border-radius: 10px; cursor: pointer;
+  display: block; margin-top: 4px;
+}
+.msg-video {
+  max-width: 280px; border-radius: 10px;
+  display: block; margin-top: 4px;
+}
+.msg-file {
+  display: flex; align-items: center; gap: 8px;
+  padding: 10px 14px;
+  background: rgba(181,149,58,0.1);
+  border: 1px solid rgba(181,149,58,0.3);
+  border-radius: 10px; margin-top: 4px; cursor: pointer;
+  text-decoration: none; color: var(--gold2); font-size: 13px;
+}
+.msg-file:hover { background: rgba(181,149,58,0.2); }
+
+/* lightbox */
+#lightbox {
+  display: none; position: fixed; inset: 0;
+  background: rgba(0,0,0,0.9);
+  align-items: center; justify-content: center;
+  z-index: 200; cursor: zoom-out;
+}
+#lightbox.show { display: flex; }
+#lightbox img { max-width: 90vw; max-height: 90vh; border-radius: 8px; }
+
+/* ── GROUP OVERLAY ──────────────────────── */
+#group-overlay {
+  display: none; position: fixed; inset: 0;
+  background: rgba(0,0,0,0.6);
+  align-items: center; justify-content: center; z-index: 100;
+}
+#group-overlay.show { display: flex; }
+#group-box {
+  background: var(--darker);
+  border: 1px solid var(--gold);
+  border-radius: 12px; padding: 28px; width: 300px;
+  box-shadow: 0 0 40px rgba(181,149,58,0.2);
+}
+#group-box h3 { margin-bottom: 14px; font-size: 16px; color: var(--gold2); }
+#group-user-list { max-height: 220px; overflow-y: auto; margin-bottom: 16px; }
+.gcheck {
+  display: flex; align-items: center; gap: 10px;
+  padding: 8px 4px; font-size: 14px; cursor: pointer;
+  color: var(--text);
+}
+.gcheck input { accent-color: var(--gold); }
+.gbtns { display: flex; gap: 10px; }
+.gbtns button {
+  flex: 1; padding: 10px; border-radius: 6px;
+  border: 1px solid var(--dark); cursor: pointer;
+  font-size: 13px; background: var(--dark); color: var(--text);
+}
+.gbtns button:hover { background: var(--mid); }
+#btn-start {
+  background: var(--gold) !important; color: var(--black) !important;
+  border-color: var(--gold) !important; font-weight: 700;
+}
+#btn-start:hover { background: var(--gold2) !important; }
+</style>
+</head>
+<body>
+
+<!-- LOGIN -->
+<div id="login-screen">
+  <h2>NEXUS</h2>
+  <p>Enter your details to join</p>
+  <input id="name-input" placeholder="Username" maxlength="20" />
+  <input id="email-input" type="email" placeholder="Email address" />
+  <p style="font-size:11px;color:#888;margin:-6px 0 10px;text-align:left;padding:0 2px;">
+    Your email is used to identify you — no 2 people can share the same email.
+  </p>
+  <button onclick="doLogin()">Join Chat</button>
+  <div id="login-error"></div>
+</div>
+
+<!-- APP (full screen) -->
+<div id="app">
+
+  <!-- SIDEBAR -->
+  <div id="sidebar">
+    <div id="sidebar-header">
+      <h3>Nexus</h3>
+      <div id="my-name"></div>
+      <div id="online-count">0 online</div>
+    </div>
+    <div id="user-list"></div>
+    <div id="sidebar-btns">
+      <button id="btn-group"     onclick="showGroupOverlay()">👥 New Group Chat</button>
+      <button id="btn-broadcast" onclick="openBroadcast()">📢 Broadcast to All</button>
+    </div>
+  </div>
+
+  <!-- CHAT WRAP -->
+  <div id="chat-wrap">
+
+    <!-- LOBBY -->
+    <div id="lobby">
+      <div id="lobby-card">
+        <h2>👋 Welcome!</h2>
+        <p class="sub" id="lobby-welcome">Connecting...</p>
+
+        <div id="lobby-status">
+          <span class="sdot"></span>
+          <span id="lobby-status-text">Connected to server</span>
+        </div>
+
+        <div class="lobby-section">
+          <h4>Online right now</h4>
+          <div id="lobby-peer-list">
+            <div id="lobby-empty">No one else is online yet — share the link!</div>
+          </div>
+        </div>
+
+        <div class="lobby-section">
+          <h4>Quick actions</h4>
+          <div class="action-row">
+            <button id="ab-group" onclick="showGroupOverlay()">👥 New Group Chat</button>
+            <button id="ab-broadcast" onclick="openBroadcast()">📢 Broadcast to All</button>
+          </div>
+        </div>
+
+        <div class="lobby-section">
+          <h4>How to use</h4>
+          <div class="how-to">
+            💬 Click a user in the sidebar → private chat<br>
+            👥 New Group Chat → select members → start<br>
+            📢 Broadcast → message everyone at once<br>
+            🔔 Gold badges = unread messages
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- CHAT PANEL -->
+    <div id="chat-panel">
+      <div id="chat-header">
+        <div>
+          <div id="chat-title"></div>
+          <div id="chat-subtitle"></div>
+        </div>
+        <div id="typing-lbl"></div>
+      </div>
+      <div id="messages"></div>
+      <div id="file-preview">
+        <span>📎</span>
+        <span id="file-preview-name"></span>
+        <button id="file-preview-cancel" onclick="cancelFile()">✕ Cancel</button>
+      </div>
+      <div id="input-area">
+        <button id="file-btn" onclick="document.getElementById('file-input').click()" title="Send file">📎</button>
+        <input id="file-input" type="file" accept="image/*,video/*,.pdf,.doc,.docx,.zip,.txt" />
+        <input id="msg-input" placeholder="Type a message..." autocomplete="off" />
+        <button id="send-btn" onclick="sendMessage()">Send</button>
+      </div>
+    </div>
+
+  </div>
+</div>
+
+<!-- LIGHTBOX -->
+<div id="lightbox" onclick="this.classList.remove('show')">
+  <img id="lightbox-img" src="" />
+</div>
+
+<!-- GROUP OVERLAY -->
+<div id="group-overlay">
+  <div id="group-box">
+    <h3>👥 Select Members</h3>
+    <div id="group-user-list"></div>
+    <div class="gbtns">
+      <button onclick="hideGroupOverlay()">Cancel</button>
+      <button id="btn-start" onclick="startGroup()">Start Chat</button>
+    </div>
+  </div>
+</div>
+
+<script>
+  const socket = io();
+
+  let me          = "";
+  let activeChat  = null;
+  let chatLogs    = {};
+  let unread      = {};
+  let onlineUsers = [];
+  let typingTmrs  = {};
+  let typingOut   = null;
+
+  // ── LOGIN ────────────────────────────────
+  document.getElementById("name-input").addEventListener("keydown",  e => { if (e.key === "Enter") doLogin(); });
+  document.getElementById("email-input").addEventListener("keydown", e => { if (e.key === "Enter") doLogin(); });
+
+  function doLogin() {
+    const name  = document.getElementById("name-input").value.trim();
+    const email = document.getElementById("email-input").value.trim().toLowerCase();
+    if (!name)  { setErr("Enter a username."); return; }
+    if (!email) { setErr("Enter your email."); return; }
+    if (!/^[^@]+@[^@]+\.[^@]+$/.test(email)) { setErr("Enter a valid email."); return; }
+    me = name;
+    document.getElementById("login-screen").style.opacity = "0.6";
+    document.getElementById("login-screen").style.pointerEvents = "none";
+    socket.emit("join", { username: name, email: email });
+  }
+
+  socket.on("kicked", () => {
+    alert("You joined from another tab — reconnecting.");
+    location.reload();
+  });
+
+  socket.on("joined", () => {
+    document.getElementById("login-screen").style.display = "none";
+    document.getElementById("app").style.display = "flex";
+    document.getElementById("my-name").textContent = "You: " + me;
+    document.getElementById("lobby-welcome").textContent = "Logged in as " + me;
+  });
+
+  socket.on("connect_error", () => {
+    setErr("Cannot connect to server.");
+    document.getElementById("login-screen").style.opacity = "";
+    document.getElementById("login-screen").style.pointerEvents = "";
+  });
+
+  socket.on("error", d => {
+    setErr(d.text);
+    document.getElementById("login-screen").style.opacity = "";
+    document.getElementById("login-screen").style.pointerEvents = "";
+  });
+
+  function setErr(t) { document.getElementById("login-error").textContent = t; }
+
+  // ── USER LIST ────────────────────────────
+  socket.on("user_list", d => {
+    onlineUsers = d.users.filter(u => u !== me);
+    document.getElementById("online-count").textContent = d.users.length + " online";
+    renderSidebar();
+    renderLobbyPeers();
+    refreshGroupList();
+  });
+
+  function renderSidebar() {
+    const ul = document.getElementById("user-list");
+    ul.innerHTML = "";
+    onlineUsers.forEach(u => {
+      const key = "private:" + u;
+      const cnt = unread[key] || 0;
+      const div = document.createElement("div");
+      div.className = "user-item" + (activeChat && activeChat.key === key ? " active" : "");
+      div.onclick   = () => openPrivate(u);
+      div.innerHTML = `
+        <div class="user-left">
+          <div class="dot"></div>
+          <span class="user-name">${esc(u)}</span>
+        </div>
+        <span class="badge" id="badge-${u}" style="display:${cnt>0?'inline':'none'}">${cnt||""}</span>`;
+      ul.appendChild(div);
+    });
+  }
+
+  function renderLobbyPeers() {
+    const list  = document.getElementById("lobby-peer-list");
+    const empty = document.getElementById("lobby-empty");
+    list.innerHTML = "";
+    if (!onlineUsers.length) { list.appendChild(empty); return; }
+    onlineUsers.forEach(u => {
+      const row = document.createElement("div");
+      row.className = "peer-row";
+      row.innerHTML = `
+        <div class="pleft">
+          <div class="pdot"></div>
+          <span class="pname">${esc(u)}</span>
+        </div>
+        <button onclick="openPrivate('${u}')">Chat</button>`;
+      list.appendChild(row);
+    });
+  }
+
+  // ── SYSTEM MESSAGES ──────────────────────
+  socket.on("system_msg", d => {
+    appendLog("broadcast", { sender:"", text:d.text, time:d.time, isSystem:true });
+    if (activeChat && activeChat.key === "broadcast") renderMessages();
+    document.getElementById("lobby-status-text").textContent = d.text;
+    setTimeout(() => {
+      document.getElementById("lobby-status-text").textContent = "Connected to server";
+    }, 3000);
+  });
+
+  // ── OPEN CHATS ───────────────────────────
+  function openPrivate(username) {
+    const key  = "private:" + username;
+    activeChat = { type:"private", key, title:username, subtitle:"Private Chat", with:username };
+    clearUnread(key, username);
+    showPanel();
+    if (!chatLogs[key]) socket.emit("get_history", { type:"private", with:username });
+    else renderMessages();
+  }
+
+  function openBroadcast() {
+    activeChat = { type:"broadcast", key:"broadcast", title:"📢 Broadcast", subtitle:"Sends to everyone online" };
+    clearUnread("broadcast", "broadcast");
+    showPanel();
+    if (!chatLogs["broadcast"]) socket.emit("get_history", { type:"broadcast" });
+    else renderMessages();
+  }
+
+  function openGroup(gid, members) {
+    const key  = "group:" + gid;
+    activeChat = { type:"group", key, title:"Group: "+members.join(", "), subtitle:members.length+" members", gid, members };
+    clearUnread(key, key);
+    showPanel();
+    if (!chatLogs[key]) socket.emit("get_history", { type:"group", gid });
+    else renderMessages();
+  }
+
+  function showPanel() {
+    document.getElementById("lobby").style.display      = "none";
+    document.getElementById("chat-panel").style.display = "flex";
+    document.getElementById("chat-title").textContent    = activeChat.title;
+    document.getElementById("chat-subtitle").textContent = activeChat.subtitle || "";
+    document.getElementById("typing-lbl").textContent    = "";
+    renderMessages();
+    renderSidebar();
+    document.getElementById("msg-input").focus();
+  }
+
+  // ── HISTORY ──────────────────────────────
+  socket.on("history", d => {
+    const key = d.type==="private" ? "private:"+d.with
+              : d.type==="group"   ? "group:"+d.gid
+              : "broadcast";
+    chatLogs[key] = d.messages.map(m => ({
+      sender:    m.from,
+      text:      m.text      || null,
+      file_url:  m.file_url  || null,
+      file_name: m.file_name || null,
+      file_type: m.file_type || null,
+      time:      m.time,
+      isMe:      m.from === me,
+      isSystem:  false
+    }));
+    if (activeChat && activeChat.key === key) renderMessages();
+  });
+
+  // ── MESSAGES ─────────────────────────────
+  function appendLog(key, obj) {
+    if (!chatLogs[key]) chatLogs[key] = [];
+    // avoid duplicate echoes for own messages
+    const logs = chatLogs[key];
+    if (obj.isMe && logs.length > 0) {
+      const last = logs[logs.length - 1];
+      if (last.isMe && last.text === obj.text && last.file_url === obj.file_url && last.time === obj.time) return;
+    }
+    chatLogs[key].push(obj);
+  }
+
+  function renderMessages() {
+    const box  = document.getElementById("messages");
+    const logs = chatLogs[activeChat ? activeChat.key : ""] || [];
+    box.innerHTML = "";
+    logs.forEach(m => {
+      const row = document.createElement("div");
+      if (m.isSystem) {
+        row.className = "msg-row system";
+        row.innerHTML = `<div class="bubble">${esc(m.text||"")}&nbsp;<span style="font-size:10px;color:#555">${m.time||""}</span></div>`;
+      } else {
+        row.className = "msg-row " + (m.isMe ? "me" : "them");
+        const senderHtml = (!m.isMe && activeChat && activeChat.type !== "private")
+          ? `<div class="msg-sender">${esc(m.sender)}</div>` : "";
+
+        let contentHtml = "";
+
+        if (m.file_url) {
+          const ft = m.file_type || "";
+          if (ft.startsWith("image/")) {
+            contentHtml = `<img class="msg-img" src="${m.file_url}" onclick="openLightbox('${m.file_url}')" />`;
+          } else if (ft.startsWith("video/")) {
+            contentHtml = `<video class="msg-video" src="${m.file_url}" controls></video>`;
+          } else {
+            contentHtml = `<a class="msg-file" href="${m.file_url}" target="_blank" download="${esc(m.file_name||'file')}">📎 ${esc(m.file_name||'Download file')}</a>`;
+          }
+        } else {
+          contentHtml = `<div class="bubble">${esc(m.text||"")}</div>`;
+        }
+
+        row.innerHTML = `${senderHtml}${contentHtml}<div class="msg-time">${m.time}</div>`;
+      }
+      box.appendChild(row);
+    });
+    box.scrollTop = box.scrollHeight;
+  }
+
+  function esc(s) {
+    return String(s).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;");
+  }
+
+  // ── FILE HANDLING ────────────────────────
+  let pendingFile = null;
+
+  document.getElementById("file-input").addEventListener("change", e => {
+    const file = e.target.files[0];
+    if (!file) return;
+    if (file.size > 50 * 1024 * 1024) { alert("File too large. Max 50MB."); return; }
+    pendingFile = file;
+    document.getElementById("file-preview").style.display = "flex";
+    document.getElementById("file-preview-name").textContent = file.name + " (" + (file.size/1024).toFixed(1) + " KB)";
+    document.getElementById("file-input").value = "";
+  });
+
+  function cancelFile() {
+    pendingFile = null;
+    document.getElementById("file-preview").style.display = "none";
+    document.getElementById("file-preview-name").textContent = "";
+  }
+
+  function sendFile(file) {
+    const reader = new FileReader();
+    reader.onload = e => {
+      const b64 = e.target.result.split(",")[1];
+      const payload = {
+        file_data:  b64,
+        file_name:  file.name,
+        file_type:  file.type,
+        chat_type:  activeChat.type,
+        to:         activeChat.with  || null,
+        gid:        activeChat.gid   || null,
+        members:    activeChat.members ? activeChat.members.filter(m => m !== me) : []
+      };
+      socket.emit("upload_file", payload);
+    };
+    reader.readAsDataURL(file);
+  }
+
+  function openLightbox(src) {
+    document.getElementById("lightbox-img").src = src;
+    document.getElementById("lightbox").classList.add("show");
+  }
+
+  // ── SEND ─────────────────────────────────
+  document.getElementById("msg-input").addEventListener("keydown", e => {
+    if (e.key === "Enter") { e.preventDefault(); sendMessage(); return; }
+    if (!activeChat) return;
+    if (activeChat.type === "private")
+      socket.emit("typing", { to: activeChat.with, typing: true });
+    else if (activeChat.type === "group")
+      socket.emit("typing", { gid: activeChat.gid, typing: true });
+    clearTimeout(typingOut);
+    typingOut = setTimeout(() => {
+      if (!activeChat) return;
+      if (activeChat.type === "private")
+        socket.emit("typing", { to: activeChat.with, typing: false });
+      else if (activeChat.type === "group")
+        socket.emit("typing", { gid: activeChat.gid, typing: false });
+    }, 1500);
+  });
+
+  function sendMessage() {
+    if (!activeChat) return;
+
+    // if there's a pending file, send it
+    if (pendingFile) {
+      sendFile(pendingFile);
+      cancelFile();
+      return;
+    }
+
+    const inp  = document.getElementById("msg-input");
+    const text = inp.value.trim();
+    if (!text) return;
+    inp.value = "";
+
+    if (activeChat.type === "private")
+      socket.emit("private", { to: activeChat.with, text });
+    else if (activeChat.type === "group")
+      socket.emit("group", { members: activeChat.members.filter(m=>m!==me), gid: activeChat.gid, text });
+    else
+      socket.emit("broadcast_msg", { text });
+  }
+
+  // ── RECEIVE ──────────────────────────────
+  function makeLogEntry(d, isMe) {
+    return {
+      sender:    d.from,
+      text:      d.text      || null,
+      file_url:  d.file_url  || null,
+      file_name: d.file_name || null,
+      file_type: d.file_type || null,
+      time:      d.time,
+      isMe
+    };
+  }
+
+  socket.on("private", d => {
+    const isMe = d.from === me;
+    const key  = "private:" + (isMe ? d.to : d.from);
+    appendLog(key, makeLogEntry(d, isMe));
+    if (activeChat && activeChat.key === key) renderMessages();
+    else if (!isMe) bumpUnread(key, d.from);
+  });
+
+  socket.on("group", d => {
+    const isMe = d.from === me;
+    const key  = "group:" + d.gid;
+    appendLog(key, makeLogEntry(d, isMe));
+    if (activeChat && activeChat.key === key) renderMessages();
+    else if (!isMe) bumpUnread(key, key);
+  });
+
+  socket.on("broadcast_msg", d => {
+    const isMe = d.from === me;
+    appendLog("broadcast", makeLogEntry(d, isMe));
+    if (activeChat && activeChat.key === "broadcast") renderMessages();
+    else if (!isMe) bumpUnread("broadcast", "broadcast");
+  });
+
+  // ── TYPING ───────────────────────────────
+  socket.on("typing", d => {
+    if (!activeChat) return;
+    const relevant =
+      (activeChat.type === "private" && d.to === me) ||
+      (activeChat.type === "group"   && d.gid === activeChat.gid);
+    if (!relevant) return;
+    const el = document.getElementById("typing-lbl");
+    if (d.typing) {
+      el.textContent = d.from + " is typing...";
+      clearTimeout(typingTmrs[d.from]);
+      typingTmrs[d.from] = setTimeout(() => el.textContent = "", 2000);
+    } else {
+      el.textContent = "";
+    }
+  });
+
+  // ── UNREAD ───────────────────────────────
+  function bumpUnread(key, badgeId) {
+    unread[key] = (unread[key] || 0) + 1;
+    const b = document.getElementById("badge-" + badgeId);
+    if (b) { b.style.display = "inline"; b.textContent = unread[key]; }
+  }
+  function clearUnread(key, badgeId) {
+    unread[key] = 0;
+    const b = document.getElementById("badge-" + badgeId);
+    if (b) b.style.display = "none";
+  }
+
+  // ── GROUP OVERLAY ────────────────────────
+  function refreshGroupList() {
+    const gl = document.getElementById("group-user-list");
+    gl.innerHTML = "";
+    onlineUsers.forEach(u => {
+      const lbl = document.createElement("label");
+      lbl.className = "gcheck";
+      lbl.innerHTML = `<input type="checkbox" value="${u}"> ${u}`;
+      gl.appendChild(lbl);
+    });
+  }
+  function showGroupOverlay() { document.getElementById("group-overlay").classList.add("show"); }
+  function hideGroupOverlay() { document.getElementById("group-overlay").classList.remove("show"); }
+  function startGroup() {
+    const checked = [...document.querySelectorAll("#group-user-list input:checked")];
+    const members = checked.map(c => c.value);
+    if (!members.length) { alert("Select at least 1 user."); return; }
+    const all = [...new Set([...members, me])].sort();
+    hideGroupOverlay();
+    openGroup(all.join(","), members);
+  }
+</script>
+</body>
+</html>
